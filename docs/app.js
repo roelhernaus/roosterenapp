@@ -29,8 +29,8 @@ const veld = (label, at) => h('label', {}, label, h('input', at));
 const knop = (t, f, kl = 'o') => h('button.k' + (kl ? '.' + kl : ''), { type: 'button', onclick: doe(f) }, t);
 const zeker = (titel, tekst, ja, f) => venster(h('h2', {}, titel), h('p', {}, tekst), h('div.rij', {}, knop(ja, async () => { await f(); dicht() }, ''), knop('Sluiten', dicht)));
 
-let ik = null, clubs = [], club = null, platform = false, blad = 'start', plek = 'kies', code = null, nieuwWw = false, authTab = 'in';
-const leesCode = () => { const m = /^#uitnodiging=([0-9a-f]{64})$/.exec(location.hash); if (m) { bewaar.zet('uitnodiging', m[1]); history.replaceState(null, '', location.pathname) } code = bewaar.lees('uitnodiging') };
+let ik = null, clubs = [], club = null, platform = false, blad = 'start', plek = 'kies', code = null, nieuwWw = false, authTab = 'in', viaInlog = false; // viaInlog: de uitnodiging stond al op het inlogscherm, dus het account is bewust gekozen
+const leesCode = () => { const m = /^#uitnodiging=([0-9a-f]{64})$/.exec(location.hash); if (m) { viaInlog = false; bewaar.zet('uitnodiging', m[1]); history.replaceState(null, '', location.pathname) } code = bewaar.lees('uitnodiging') };
 
 // ---------- Inloggen ----------
 const NS = 'http://www.w3.org/2000/svg';
@@ -44,6 +44,7 @@ function weekbeeld() { // een weekrooster als poster
 const gezien = {}; // eenmaal opgehaald, zodat het formulier niet opnieuw wordt getekend terwijl iemand typt
 async function toonInlog() {
   let u = null; if (code) { u = gezien[code]; if (!u) { try { u = gezien[code] = await roep('bekijk_uitnodiging', { code }) } catch {} if (ik) return } if (!u) { bewaar.zet('uitnodiging', null); code = null; toast('Deze uitnodiging is niet meer geldig. Vraag de club om een nieuwe.') } else if (authTab === 'in' && !toonInlog.gezien) { authTab = 'nieuw'; toonInlog.gezien = 1 } }
+  viaInlog = !!u;
   const ga = t => () => { authTab = t; toonInlog() };
   const mail = () => veld('E-mailadres', { type: 'email', id: 'email', autocomplete: 'email', required: true, maxLength: 120 });
   const F = {
@@ -57,12 +58,24 @@ function toonNieuwWw() {
   $('#app').replaceChildren(h('div.mid', {}, h('h1', {}, 'Kies een nieuw wachtwoord'), h('form', { onsubmit: doe(async () => { ok(await sb.auth.updateUser({ password: $('#ww').value })); nieuwWw = false; toast('Je wachtwoord is gewijzigd.'); await laad() }) }, veld('Nieuw wachtwoord, minimaal 10 tekens', { type: 'password', id: 'ww', autocomplete: 'new-password', required: true, minLength: 10 }), h('button.k', {}, 'Bewaar'))));
 }
 
+// Al ingelogd en een uitnodiging geopend: eerst vragen of dit het juiste account is
+async function vraagAccount() {
+  const u = await roep('bekijk_uitnodiging', { code });
+  if (!u) { bewaar.zet('uitnodiging', null); code = null; toast('Deze uitnodiging is niet meer geldig. Vraag de club om een nieuwe.'); return false }
+  const p = ok(await sb.from('profielen').select('naam,email').eq('id', (await sb.auth.getSession()).data.session.user.id).single());
+  dicht();
+  $('#app').replaceChildren(h('div.mid', {}, h('h1', {}, u.club + ' nodigt je uit'), h('p', {}, `Je wordt ${ROL[u.rol].toLowerCase()} met het account waarmee je nu bent ingelogd:`), h('div.vak', {}, h('b', {}, p.naam), h('br'), p.email),
+    h('div.rij', {}, knop('Ja, dit ben ik', async () => { viaInlog = true; await laad() }, ''), knop('Ander account gebruiken', async () => { authTab = 'in'; toonInlog.gezien = 1; await uitloggen() }), knop('Niet nu', async () => { bewaar.zet('uitnodiging', null); code = null; await laad() }))));
+  return true;
+}
+
 // ---------- Laden ----------
 async function laad() {
   if (nieuwWw) return toonNieuwWw();
   const u = (await sb.auth.getSession()).data.session?.user; if (!u) { ik = club = null; clubs = []; return toonInlog() }
   let nieuweClub = null;
-  if (code) { try { nieuweClub = await roep('accepteer_uitnodiging', { code }) } catch (e) { toast(vertaal(e)) } bewaar.zet('uitnodiging', null); code = null }
+  if (code && !viaInlog && await vraagAccount()) return;
+  if (code) { viaInlog = false; try { nieuweClub = await roep('accepteer_uitnodiging', { code }) } catch (e) { toast(vertaal(e)) } bewaar.zet('uitnodiging', null); code = null }
   const [p, l, b] = await Promise.all([sb.from('profielen').select('id,naam,email,telefoon').eq('id', u.id).single(), sb.from('lidmaatschappen').select('id,rol,club:clubs(id,naam,status,hulp_tot)').eq('account_id', u.id).eq('status', 'actief'), sb.from('platform_beheerders').select('account_id')]);
   ik = ok(p); platform = ok(b).length > 0; clubs = ok(l).filter(x => x.club).map(x => ({ ...x.club, rol: x.rol, lid: x.id })).sort((x, y) => x.naam.localeCompare(y.naam, 'nl'));
   const zoek = nieuweClub || club?.id || bewaar.lees('club:' + ik.id); club = clubs.find(c => c.id === zoek) || null;
