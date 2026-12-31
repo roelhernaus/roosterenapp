@@ -122,7 +122,7 @@ async function kies() {
   return [h('h1', {}, 'Hoi ' + ik.naam.split(' ')[0]), clubs.length || platform ? h('div.clubs', {}, clubs.map(c => verf(h('button', { type: 'button', onclick: () => naarClub(c) }, logo(c), h('b', {}, c.naam), h('span', {}, c.status === 'actief' ? Groot(rolnaam(c.rol, c)) : 'Gepauzeerd')), c)), platform && h('button.pl', { type: 'button', onclick: () => { plek = 'platform'; teken() } }, 'Platformbeheer')) : h('p', {}, 'Je hoort nog niet bij een club. Open de uitnodiging die je van je club hebt gekregen, of scan de QR-code in de club.')];
 }
 async function start() {
-  const [A, mijn, G] = await Promise.all([roep('mijn_agenda', { club: club.id }), mensen(), aan('tegoed') ? roep('tegoed_van', { club: club.id }) : []]);
+  const [A, G] = await Promise.all([roep('mijn_agenda', { club: club.id }), aan('tegoed') ? roep('tegoed_van', { club: club.id }) : []]);
   const L = [...A.lessen.map(x => ({ ...x, soort: 'les' })), ...A.sessies.map(x => ({ ...x, soort: 'sessie' }))].sort((x, y) => new Date(x.start) - new Date(y.start));
   return [h('h1', {}, 'Welkom bij ' + club.naam), club.status !== 'actief' && h('p.vak.let', {}, `Deze ${woord('club')} staat op pauze. Alleen de eigenaar kan alles nu zien.`),
     A.meldingen.length > 0 && h('section.vak.let.st', {}, h('ul.berichten', {}, A.meldingen.slice(0, 8).map(m => h('li', {}, m.tekst))), knop('Gelezen', async () => { await roep('lees_meldingen', { club: club.id, tot_en_met: A.meldingen[0].id }); await teken() })),
@@ -133,9 +133,30 @@ async function start() {
       knop(x.status === 'wachtlijst' ? 'Van de wachtlijst af' : 'Zeg af', () => zegAf(x)))))
       : h('p', {}, `Je hebt nog geen ${woord('les')} geboekt.`), knop('Bekijk het rooster', () => { blad = 'rooster'; return teken() }, L.length ? 'o' : '')),
     aan('tegoed') && h('section.st', {}, h('h2', {}, 'Mijn tegoed'), G.length ? h('ul.lijst', {}, G.map(t => h('li', {}, h('div', {}, h('b', {}, t.naam), tegoedTekst(t)), t.betaald === 'open' && h('span.rol', {}, 'Nog te betalen')))) : h('p', {}, 'Je hebt nu geen kaart of abonnement.'), knop('Bekijk de prijzen', prijzen)),
-    aan('gezin') && h('section.st', {}, h('h2', {}, 'Wie doet er mee'), h('ul.lijst', {}, mijn.map(m => h('li', {}, h('div', {}, h('b', {}, m.naam), m.zelf ? 'Jijzelf' : 'Kind')))), knop('Kind toevoegen', () => { blad = 'gezin'; return teken() })), h('p.klein', {}, `Je rol bij deze ${woord('club')}: ${rolnaam(club.rol)}.`)];
+    aan('gezin') && mag(club.rol, 'beheerder') && h('div.rij', {}, knop('Mijn gezin', () => { blad = 'gezin'; return teken() })), h('p.klein', {}, `Je rol bij deze ${woord('club')}: ${rolnaam(club.rol)}.`)];
 }
 const mensen = async () => ok(await sb.from('club_deelnemers').select('deelnemer:deelnemers!inner(id,naam,zelf,account_id)').eq('club_id', club.id).eq('deelnemers.account_id', ik.id)).map(x => x.deelnemer).filter(x => x.zelf || aan('gezin')).sort((x, y) => y.zelf - x.zelf || x.naam.localeCompare(y.naam, 'nl'));
+
+// ---------- Foto's ----------
+const beelden = new Map(); let halen = null;   // een keer ophalen, daarna uit het geheugen
+function beeld(id) {
+  if (!beelden.has(id)) { let klaar; const p = new Promise(g => klaar = g); beelden.set(id, p); (halen ||= (setTimeout(async () => { const R = halen; halen = null; const { data } = await sb.from('plaatjes').select('id,data').in('id', [...R.keys()]); for (const [i, g] of R) { const d = data?.find(x => x.id === i)?.data; if (!d) beelden.delete(i); g(d) } }), new Map())).set(id, klaar) }
+  return beelden.get(id);
+}
+const plaat = (id, kl = '') => { const i = h('img.plaat' + kl, { alt: '' }); beeld(id).then(d => { if (d) i.src = d; else i.hidden = true }); return i };
+async function leesFoto(f) {
+  const fout = m => { throw Object.assign(new Error(m), { code: 'P0001' }) }; if (f.size > 3e7) fout('Deze foto is te groot. Kies er een tot 30 MB.');
+  const url = await new Promise((g, n) => { const r = new FileReader(); r.onload = () => g(r.result); r.onerror = n; r.readAsDataURL(f) }), i = new Image(); i.src = url; try { await i.decode() } catch { fout('Deze foto kan niet worden gelezen. Gebruik een JPG of PNG.') }
+  for (const [max, q] of [[1000, .82], [900, .72], [700, .65], [480, .6]]) { const s = Math.min(1, max / Math.max(i.naturalWidth, i.naturalHeight)), c = document.createElement('canvas'); c.width = Math.max(1, Math.round(i.naturalWidth * s)); c.height = Math.max(1, Math.round(i.naturalHeight * s)); const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.imageSmoothingQuality = 'high'; g.drawImage(i, 0, 0, c.width, c.height); const d = c.toDataURL('image/jpeg', q); if (d.length <= 3e5) return d }
+  fout('Deze foto is te groot. Kies een andere.');
+}
+// Kiezen uit eerder gebruikte foto's of een nieuwe toevoegen. leeg: tekst voor geen eigen foto
+async function fotoKeus(nu, leeg = 'Geen foto') {
+  let F = ok(await sb.from('plaatjes').select('id').eq('club_id', club.id).order('op', { ascending: false })).map(x => x.id), zeker = 0;
+  const el = h('fieldset.fotos', {}, h('legend', {}, 'Foto')), inp = h('input', { type: 'file', 'aria-label': 'Nieuwe foto', accept: 'image/jpeg,image/png,image/webp', onchange: async e => { const f = e.target.files[0]; if (!f) return; try { const d = await leesFoto(f), id = await roep('bewaar_plaatje', { club: club.id, data: d }); beelden.set(id, Promise.resolve(d)); F.unshift(id); nu = id; toon() } catch (er) { toast(vertaal(er)) } e.target.value = '' } }), rij = h('div.fotorij'), wis = knop('', async () => { if (!zeker) { zeker = 1; wis.textContent = 'Zeker weten? Hij verdwijnt overal'; return } await roep('verwijder_plaatje', { plaatje: nu }); F = F.filter(x => x !== nu); nu = null; toon() });
+  const kies = id => () => { nu = id; toon() }, toon = () => { zeker = 0; wis.textContent = 'Verwijder deze foto'; wis.hidden = !nu; rij.replaceChildren(h('button.geen', { type: 'button', 'aria-pressed': String(!nu), onclick: kies(null) }, leeg), ...F.map((id, i) => h('button', { type: 'button', 'aria-label': 'Foto ' + (i + 1), 'aria-pressed': String(nu === id), onclick: kies(id) }, plaat(id)))) };
+  el.append(rij, inp, h('p.klein', {}, 'Staan er mensen herkenbaar op? Gebruik de foto dan alleen met hun toestemming.'), wis); toon(); return { el, waarde: () => nu };
+}
 
 // ---------- Rooster ----------
 // x: een boeking of een sessie van mij
@@ -144,7 +165,7 @@ function zegAf(x) {
   zeker(wacht ? 'Van de wachtlijst af?' : `${wat} afzeggen?`, wacht ? 'Je krijgt dan geen plek meer als er iemand afzegt.' : laat ? `Kosteloos afzeggen kon tot ${wanneer(x.gratis_tot)}. Je zegt nu af, maar de ${x.soort === 'sessie' ? 'sessie' : woord('les')} telt wel mee.` : `${Groot(wanneer(x.start))}. Je zegt op tijd af, dus dit is kosteloos.${aan('tegoed') && x.soort !== 'sessie' && !x.open ? ' Je tegoed krijg je terug.' : ''}`, wacht ? 'Haal me eraf' : laat ? 'Zeg toch af' : 'Zeg af',
     async () => { try { x.soort === 'sessie' ? await roep('zeg_sessie_af', { afspraak: x.id, laat_ok: laat }) : await roep('zeg_af', { boeking: x.id, laat_ok: laat }); toast(wacht ? 'Je staat niet meer op de wachtlijst.' : 'Afgezegd.') } finally { await teken() } });
 }
-let week = null;
+let week = null;   // leeg: nog niet geopend, dan de eerste week waar iets te doen is
 const datumKort = d => datum(d + 'T12:00:00Z'), lessenTekst = n => n + ' ' + (n === 1 ? woord('les') : meer('les'));
 const tegoedTekst = t => (t.soort === 'abonnement' ? `${lessenTekst(t.per_week)} per week${t.gezin ? ', voor het hele gezin' : ''}` : t.soort === 'inhaal' ? 'Voor een ' + woord('les') + ' die niet doorging' : t.over === t.lessen ? lessenTekst(t.over) : `Nog ${t.over} van ${lessenTekst(t.lessen)}`) + (t.voor ? ', voor ' + t.voor : '') + (t.van > iso() ? ', vanaf ' + datumKort(t.van) : '') + (t.tot ? ', geldig tot en met ' + datumKort(t.tot) : '');
 const dekTekst = (d, id) => { const t = d.wie[id]; return !t ? 'Geen tegoed' + (d.mag_open ? ', je betaalt later' : '') : t.soort === 'abonnement' ? 'Valt onder je abonnement' : t.soort === 'inhaal' ? 'Gaat van je inhaalles af' : `Gaat van ${t.naam} af, daar staan er nog ${t.over} op` };
@@ -182,26 +203,44 @@ async function open() {
 }
 async function rooster() {
   const nu = maandag(iso()), team = mag(club.rol, 'docent'), beh = mag(club.rol, 'beheerder'), eind = maandag(plus(iso(), 7 * (club.vooruit_weken + (team ? 4 : 0))));
-  if (!week || (!team && week < nu)) week = nu;
-  const [L, mijn] = await Promise.all([roep('rooster', { club: club.id, van: week, dagen: 7 }), mensen()]), zondag = plus(week, 6), D = d => NLT(d + 'T12:00:00Z', { day: 'numeric', month: 'long' }), ga = w => () => { week = w; return teken() };
-  const dagen = [...new Set(L.map(l => iso(l.start)))];
+  const eerste = !week; if (!week || (!team && week < nu)) week = nu;
+  let [L, mijn] = await Promise.all([roep('rooster', { club: club.id, van: week, dagen: 7 }), mensen()]);
+  if (eerste && !L.some(l => !voorbij(l.start))) { const V = await roep('rooster', { club: club.id, van: plus(nu, 7), dagen: 7 }); if (V.length) { L = V; week = plus(nu, 7) } }
+  const zondag = plus(week, 6), D = d => NLT(d + 'T12:00:00Z', { day: 'numeric', month: 'long' }), ga = w => () => { week = w; return teken() };
+  const dagen = [...new Set(L.map(l => iso(l.start)))], gekozen = bewaar.lees('weergave'), soort = ['lijst', 'blokken', 'week'].includes(gekozen) ? gekozen : L.some(l => l.plaatje) ? 'blokken' : 'lijst';
   const pijl = (t, w, aan) => { const k = knop(t, ga(w)); k.disabled = !aan; return k };
   return [h('h1', {}, 'Rooster'), beh && h('div.rij', {}, knop(`${Groot(woord('les'))} toevoegen`, nieuweLes, ''), knop(`Vaste ${meer('les')}`, () => { blad = 'reeksen'; return teken() })),
     h('div.week', {}, pijl('Vorige', plus(week, -7), team || week > nu), h('h2', {}, `${D(week)} tot en met ${D(zondag)}`), pijl('Volgende', plus(week, 7), week < eind)),
-    L.length ? dagen.map(d => h('section.dag', {}, h('h3', {}, Groot(dagtekst(d + 'T12:00:00Z')), d === iso() && ', vandaag'), h('ul.lijst', {}, L.filter(l => iso(l.start) === d).map(l => {
-      const af = l.status === 'afgelast', weg = voorbij(l.start), er = l.mijn.filter(m => m.status === 'geboekt'), wa = l.mijn.filter(m => m.status === 'wachtlijst'), wie = m => m.map(x => x.zelf ? 'jij' : x.naam).join(' en ');
-      return h('li.les' + (af || weg ? '.weg' : ''), {}, h('time', {}, klok(l.start)), h('div', {}, h(af ? 's' : 'b', {}, l.naam), [l.docent && 'Met ' + l.docent, l.duur + ' minuten'].filter(Boolean).join(', ')),
-        h('span.stand', {}, af ? 'Gaat niet door' + (l.reden ? ': ' + l.reden : '') : er.length ? h('span.rol.eigenaar', {}, `Geboekt voor ${wie(er)}`) : wa.length ? h('span.rol', {}, l.vrij ? 'Er is een plek vrij' : `Wachtlijst, plek ${wa[0].rij}`) : weg ? '' : l.vrij ? (l.vrij === 1 ? 'Nog 1 plek' : l.vrij + ' plekken vrij') : 'Vol'),
-        !af && !weg && knop(er.length || wa.length ? 'Bekijk' : l.vrij ? 'Boek' : 'Wachtlijst', () => lesVenster(l, mijn), er.length || wa.length ? 'o' : ''),
-        l.beheer && !af && h('div.team', {}, knop(`Deelnemers (${l.geboekt}${l.wacht ? ' + ' + l.wacht : ''})`, () => lijst(l)),
-        beh && !af && !weg && knop('Aanpassen', () => pasAan(l))));
-    })))) : h('p', {}, `Er zijn deze week geen ${meer('les')}${team ? '' : ' die je kunt boeken'}.`)];
+    L.length ? h('div.keus.breed.weergave', { role: 'group', 'aria-label': 'Weergave' }, [['lijst', 'Lijst'], ['blokken', 'Blokken'], ['week', 'Week']].map(([k, t]) => h('button', { type: 'button', 'aria-current': k === soort ? 'true' : null, onclick: () => { bewaar.zet('weergave', k); teken() } }, t))) : null,
+    ...(!L.length ? [h('p', {}, `Er zijn deze week geen ${meer('les')}${team ? '' : ' die je kunt boeken'}.`)] : { lijst: alsLijst, blokken: alsBlokken, week: alsWeek }[soort](L, mijn, dagen))].filter(Boolean);
 }
+const metWie = l => [l.docent && 'Met ' + l.docent, l.duur + ' minuten'].filter(Boolean).join(', ');
+function stand(l) {   // hoe staat deze les ervoor, voor mij
+  const er = l.mijn.filter(m => m.status === 'geboekt'), wa = l.mijn.filter(m => m.status === 'wachtlijst'), af = l.status === 'afgelast', weg = voorbij(l.start), wie = m => m.map(x => x.zelf ? 'jij' : x.naam).join(' en ');
+  return { af, weg, van: er.length || wa.length, tekst: af ? 'Gaat niet door' + (l.reden ? ': ' + l.reden : '') : er.length ? h('span.rol.eigenaar', {}, `Geboekt voor ${wie(er)}`) : wa.length ? h('span.rol', {}, l.vrij ? 'Er is een plek vrij' : `Wachtlijst, plek ${wa[0].rij}`) : weg ? '' : l.vrij ? (l.vrij === 1 ? 'Nog 1 plek' : l.vrij + ' plekken vrij') : 'Vol' };
+}
+const boekKnop = (l, mijn, s) => !s.af && !s.weg && knop(s.van ? 'Bekijk' : l.vrij ? 'Boek' : 'Wachtlijst', () => lesVenster(l, mijn), s.van ? 'o' : '');
+const teamKnoppen = (l, s) => l.beheer && !s.af && h('div.team', {}, knop(`Deelnemers (${l.geboekt}${l.wacht ? ' + ' + l.wacht : ''})`, () => lijst(l)), mag(club.rol, 'beheerder') && !s.weg && knop('Aanpassen', () => pasAan(l)), !s.weg && knop('Annuleren', () => annuleer(l), 'rood'));
+const alsLijst = (L, mijn, dagen) => dagen.map(d => h('section.dag', {}, h('h3', {}, Groot(dagtekst(d + 'T12:00:00Z')), d === iso() && ', vandaag'), h('ul.lijst', {}, L.filter(l => iso(l.start) === d).map(l => { const s = stand(l);
+  return h('li.les' + (s.af || s.weg ? '.weg' : ''), {}, h('time', {}, klok(l.start)), l.plaatje && plaat(l.plaatje, '.mini'), h('div', {}, h(s.af ? 's' : 'b', {}, l.naam), metWie(l)), h('span.stand', {}, s.tekst), boekKnop(l, mijn, s), teamKnoppen(l, s)) }))));
+const alsBlokken = (L, mijn) => [h('ul.blokken', {}, L.map(l => { const s = stand(l);
+  return h('li' + (s.af || s.weg ? '.weg' : ''), {}, l.plaatje ? plaat(l.plaatje) : h('div.plaat.kaal', { 'aria-hidden': 'true' }, logo(club) || l.naam[0]), h('div.st', {}, h('p.klein', {}, `${Groot(dagtekst(l.start))}, ${klok(l.start)}`), h('h3', {}, s.af ? h('s', {}, l.naam) : l.naam), h('p', {}, metWie(l)), h('div.onder', {}, h('span', {}, s.tekst), boekKnop(l, mijn, s)), teamKnoppen(l, s))) }))];
+let dagKeus = null;
+function alsWeek(L, mijn, dagen) {
+  const D = Array.from({ length: 7 }, (_, i) => plus(week, i)), smal = matchMedia('(max-width:760px)').matches;
+  if (smal) { if (!D.includes(dagKeus)) dagKeus = D.includes(iso()) && dagen.includes(iso()) ? iso() : dagen.find(d => d >= iso()) || dagen[0];
+    return [h('div.dagen', { role: 'group', 'aria-label': 'Kies een dag' }, D.map((d, i) => h('button', { type: 'button', 'aria-current': d === dagKeus ? 'true' : null, 'aria-label': dagtekst(d + 'T12:00:00Z'), onclick: () => { dagKeus = d; teken() } }, h('small', {}, WEEK[i].slice(0, 2)), h('b', {}, String(+d.slice(8))), h('i' + (dagen.includes(d) ? '.er' : ''))))), ...(dagen.includes(dagKeus) ? alsLijst(L, mijn, [dagKeus]) : [h('p', {}, `Op ${dagtekst(dagKeus + 'T12:00:00Z')} zijn er geen ${meer('les')}.`)])] }
+  return [h('div.weekraster', {}, D.map((d, i) => h('section' + (d === iso() ? '.nu' : ''), { 'aria-label': dagtekst(d + 'T12:00:00Z') }, h('h3', {}, h('small', {}, Groot(WEEK[i])), String(+d.slice(8))), L.filter(l => iso(l.start) === d).map(l => { const s = stand(l);
+    return h('button.wl' + (s.van && !s.af ? '.mijn' : '') + (s.af || s.weg ? '.weg' : ''), { type: 'button', onclick: doe(() => lesVenster(l, mijn)) }, l.plaatje && plaat(l.plaatje), h('b', {}, klok(l.start)), h(s.af ? 's' : 'span', {}, l.naam), h('small', {}, s.af ? 'Gaat niet door' : s.weg ? '' : s.van ? (l.mijn.some(m => m.status === 'geboekt') ? 'Geboekt' : 'Wachtlijst') : l.vrij ? l.vrij + ' vrij' : 'Vol')) }))))];
+}
+const annuleer = l => venster(h('h2', {}, `${l.naam} annuleren?`), h('p', {}, `${Groot(wanneer(l.start))}. ${l.vast ? `Alleen deze ene ${woord('les')} gaat niet door. ` : ''}Iedereen op de lijst krijgt bericht in de app${aan('tegoed') ? ' en krijgt het tegoed terug' : ''}. Dit kun je niet terugdraaien.`), h('form', { onsubmit: doe(async () => { await roep('gelast_af', { les: l.id, reden: $('#rd').value }); dicht(); toast('Geannuleerd.'); await teken() }) }, veld('Reden (niet verplicht)', { id: 'rd', maxLength: 200 }), h('div.rij', {}, h('button.k.rood', {}, `${Groot(woord('les'))} annuleren`), knop('Sluiten', dicht))));
 async function lesVenster(l, mijn) {
+  const st = stand(l), kop = [l.plaatje && plaat(l.plaatje), h('h2', {}, l.naam), h('p', {}, Groot(wanneer(l.start)), h('br'), metWie(l)), l.omschrijving && h('p.regels', {}, l.omschrijving)];
+  if (st.af || st.weg) return venster(...kop, st.af && h('p', {}, st.tekst), teamKnoppen(l, st), knop('Sluiten', dicht));
   const dek = aan('tegoed') ? await roep('mijn_dekking', { les: l.id }) : null;
   const vrije = mijn.filter(m => !l.mijn.some(x => x.deelnemer === m.id && (x.status === 'geboekt' || !l.vrij))), vol = !l.vrij;
   const vak = vrije.map(m => h('label.v', {}, h('input', { type: 'checkbox', value: m.id, checked: vrije.length === 1 || (m.zelf && !l.mijn.length) }), dek ? h('span', {}, m.zelf ? 'Ikzelf' : m.naam, h('small', {}, dekTekst(dek, m.id))) : m.zelf ? 'Ikzelf' : m.naam)), leeg = dek && !dek.mag_open && vrije.length > 0 && !vrije.some(m => dek.wie[m.id]);
-  venster(h('h2', {}, l.naam), h('p', {}, Groot(wanneer(l.start)), h('br'), [l.docent && 'Met ' + l.docent, l.duur + ' minuten'].filter(Boolean).join(', ')), l.omschrijving && h('p.regels', {}, l.omschrijving),
+  venster(...kop,
     l.mijn.length > 0 && h('ul.lijst', {}, l.mijn.map(m => h('li', {}, h('div', {}, h('b', {}, m.zelf ? 'Jij' : m.naam), m.status === 'geboekt' ? 'Geboekt' : `Wachtlijst, plek ${m.rij}`), knop(m.status === 'geboekt' ? 'Zeg af' : 'Van de lijst af', () => zegAf({ ...m, les: l.naam, start: l.start }))))),
     leeg && h('div.st', {}, h('p', {}, dek.week_vol ? `Je abonnement is die week al gebruikt en je hebt geen ander tegoed.` : `Je hebt geen tegoed voor deze ${woord('les')}.`), knop('Bekijk de prijzen', prijzen)),
     vrije.length > 0 && !leeg && h('form', { onsubmit: doe(async () => {
@@ -209,7 +248,7 @@ async function lesVenster(l, mijn) {
       try { await roep('boek', { les: l.id, wie, wachtlijst: vol }); dicht(); toast(vol ? 'Je staat op de wachtlijst.' : 'Geboekt.') } catch (e) { if (/volgeraakt|weer een plek|bestaat niet|gaat niet door|begonnen/.test(e.message)) dicht(); throw e } finally { await teken() }
     }) }, vrije.length > 1 || l.mijn.length ? h('fieldset', {}, h('legend', {}, 'Wie doet er mee?'), vak) : h('div', {}, h('div', { hidden: true }, vak), dek && h('p', {}, dekTekst(dek, vrije[0].id) + '.')),
       h('p', {}, vol ? `Deze ${woord('les')} is vol. Komt er een plek vrij, dan schuift de eerste op de wachtlijst vanzelf door. Vanaf ${club.afzeg_uren} uur voor de ${woord('les')} krijgt iedereen op de wachtlijst bericht en heeft wie het eerst boekt de plek.` : voorbij(l.gratis_tot) ? 'Let op: kosteloos afzeggen kan niet meer.' : `Kosteloos afzeggen kan tot ${wanneer(l.gratis_tot)}.`),
-      h('button.k', {}, vol ? 'Zet op de wachtlijst' : 'Boek')), knop('Sluiten', dicht));
+      h('button.k', {}, vol ? 'Zet op de wachtlijst' : 'Boek')), teamKnoppen(l, st), knop('Sluiten', dicht));
 }
 const teamlijst = async () => ok(await sb.from('lidmaatschappen').select('id,rol,p:profielen(naam)').eq('club_id', club.id).eq('status', 'actief').in('rol', ['docent', 'beheerder', 'eigenaar'])).sort((x, y) => x.p.naam.localeCompare(y.p.naam, 'nl'));
 const docentKeus = (T, nu, leeg = 'Niemand') => h('label', {}, Groot(woord('docent')), h('select', { id: 'ld-doc' }, leeg && h('option', { value: '' }, leeg), T.map(t => h('option', { value: t.id, selected: t.id === nu }, t.p.naam))));
@@ -223,26 +262,26 @@ async function lijst(l) {
     !weg && h('div.rij', {}, beh && knop(`${Groot(woord('lid'))} toevoegen`, async () => {
       const D = (await alles(() => sb.from('club_deelnemers').select('deelnemer_id,d:deelnemers!inner(naam)').eq('club_id', club.id).order('deelnemer_id'))).sort((x, y) => x.d.naam.localeCompare(y.d.naam, 'nl'));
       venster(h('h2', {}, 'Wie wil je toevoegen?'), h('form', { onsubmit: doe(async () => { await roep('boek', { les: l.id, wie: [$('#wie').value], wachtlijst: !l.vrij }); toast('Toegevoegd.'); await teken(); dicht() }) }, h('label', {}, 'Naam', h('select', { id: 'wie' }, D.map(d => h('option', { value: d.deelnemer_id }, d.d.naam)))), !l.vrij && h('p', {}, 'Er is geen plek vrij, dus deze persoon komt op de wachtlijst. Wil je iemand extra toelaten, geef de les dan eerst een plek meer.'), h('div.rij', {}, h('button.k', {}, 'Voeg toe'), knop('Terug', () => lijst(l)))));
-    }), knop(`${Groot(woord('les'))} annuleren`, () => venster(h('h2', {}, `${l.naam} annuleren?`), h('p', {}, `${Groot(wanneer(l.start))}. Iedereen op de lijst krijgt bericht in de app. Dit kun je niet terugdraaien.`), h('form', { onsubmit: doe(async () => { await roep('gelast_af', { les: l.id, reden: $('#rd').value }); toast('Geannuleerd.'); await teken(); dicht() }) }, veld('Reden (niet verplicht)', { id: 'rd', maxLength: 200 }), h('div.rij', {}, h('button.k', {}, `${Groot(woord('les'))} annuleren`), knop('Terug', () => lijst(l))))))), knop('Sluiten', dicht));
+    })), knop('Sluiten', dicht));
 }
 async function pasAan(l) {
-  const T = await teamlijst();
-  venster(h('h2', {}, `${Groot(woord('les'))} aanpassen`), h('p.klein', {}, Groot(wanneer(l.start)) + '.' + (l.vast ? ` Dit geldt alleen voor deze ene ${woord('les')}. Alle weken tegelijk wijzig je bij Vaste ${meer('les')}.` : '')), h('form', { onsubmit: doe(async () => { await roep('wijzig_les', { les: l.id, naam: $('#ld-n').value, plekken: getal('#ld-pl'), docent: $('#ld-doc').value || null, omschrijving: $('#ld-o').value }); dicht(); toast('Aangepast.'); await teken() }) },
-    veld('Naam', { id: 'ld-n', maxLength: 80, value: l.naam, required: !l.vast }), tekstvak('Omschrijving (niet verplicht)', 'ld-o', l.omschrijving), h('div.twee', {}, plekVeld(l.eigen_plekken), docentKeus(T, l.docent_id, l.docent_id ? null : 'Niemand')), h('div.rij', {}, h('button.k', {}, 'Bewaar'), knop('Sluiten', dicht))));
+  const [T, F] = await Promise.all([teamlijst(), fotoKeus(l.eigen_plaatje, l.vast ? 'Zoals de vaste ' + woord('les') : 'Geen foto')]);
+  venster(h('h2', {}, `${Groot(woord('les'))} aanpassen`), h('p.klein', {}, Groot(wanneer(l.start)) + '.' + (l.vast ? ` Dit geldt alleen voor deze ene ${woord('les')}. Alle weken tegelijk wijzig je bij Vaste ${meer('les')}.` : '')), h('form', { onsubmit: doe(async () => { await roep('wijzig_les', { les: l.id, naam: $('#ld-n').value, plekken: getal('#ld-pl'), docent: $('#ld-doc').value || null, omschrijving: $('#ld-o').value, plaatje: F.waarde() }); dicht(); toast('Aangepast.'); await teken() }) },
+    veld('Naam', { id: 'ld-n', maxLength: 80, value: l.naam, required: !l.vast }), tekstvak('Omschrijving (niet verplicht)', 'ld-o', l.omschrijving), F.el, h('div.twee', {}, plekVeld(l.eigen_plekken), docentKeus(T, l.docent_id, l.docent_id ? null : 'Niemand')), h('div.rij', {}, h('button.k', {}, 'Bewaar'), knop('Sluiten', dicht))));
 }
 async function nieuweLes() {
-  const T = await teamlijst();
-  venster(h('h2', {}, `${Groot(woord('les'))} toevoegen`), h('form', { onsubmit: doe(async () => { const elke = $('#ln-e').checked; await roep('maak_les', { club: club.id, naam: $('#ln-n').value, omschrijving: $('#ln-o').value, datum: $('#ln-d').value, tijd: $('#ln-t').value, duur: +$('#ln-m').value, plekken: getal('#ld-pl'), docent: $('#ld-doc').value || null, elke_week: elke }); week = maandag($('#ln-d').value); dicht(); toast('Toegevoegd.'); await teken() }) },
-    veld('Naam', { id: 'ln-n', required: true, maxLength: 80 }), h('div.twee', {}, veld('Datum', { id: 'ln-d', type: 'date', required: true, min: iso(), max: plus(iso(), 366), value: week && week > iso() ? week : iso() }), veld('Begintijd', { id: 'ln-t', type: 'time', required: true })),
-    h('label.v', {}, h('input', { type: 'checkbox', id: 'ln-e', checked: true }), 'Elke week op deze dag'), h('div.twee', {}, veld('Duur in minuten', { id: 'ln-m', type: 'number', inputMode: 'numeric', required: true, min: 5, max: 720, value: 60 }), plekVeld()), docentKeus(T, club.lid), tekstvak('Omschrijving (niet verplicht)', 'ln-o'),
-    h('div.rij', {}, h('button.k', {}, 'Voeg toe'), knop('Sluiten', dicht))));
+  const [T, F] = await Promise.all([teamlijst(), fotoKeus(null)]), hint = h('p.klein'), zet = () => { const d = $('#ln-d').value; hint.textContent = !d ? '' : $('#ln-e').value === 'ja' ? `Elke ${WEEK[(new Date(d + 'T12:00:00Z').getUTCDay() + 6) % 7]}, voor het eerst op ${datumKort(d)}. Stoppen kan altijd bij Vaste ${meer('les')}.` : `Alleen op ${dagtekst(d + 'T12:00:00Z')}.` };
+  venster(h('h2', {}, `${Groot(woord('les'))} toevoegen`), h('form', { onsubmit: doe(async () => { const elke = $('#ln-e').value === 'ja'; await roep('maak_les', { club: club.id, naam: $('#ln-n').value, omschrijving: $('#ln-o').value, datum: $('#ln-d').value, tijd: $('#ln-t').value, duur: +$('#ln-m').value, plekken: getal('#ld-pl'), docent: $('#ld-doc').value || null, elke_week: elke, plaatje: F.waarde() }); week = maandag($('#ln-d').value); dicht(); toast('Toegevoegd.'); await teken() }) },
+    veld('Naam', { id: 'ln-n', required: true, maxLength: 80 }), h('div.twee', {}, veld('Datum', { id: 'ln-d', type: 'date', required: true, min: iso(), max: plus(iso(), 366), value: week && week > iso() ? week : iso(), oninput: zet }), veld('Begintijd', { id: 'ln-t', type: 'time', required: true })),
+    h('label', {}, `Terugkerende ${woord('les')}`, h('select', { id: 'ln-e', onchange: zet }, h('option', { value: 'nee' }, 'Nee, eenmalig'), h('option', { value: 'ja' }, 'Ja, elke week'))), hint, h('div.twee', {}, veld('Duur in minuten', { id: 'ln-m', type: 'number', inputMode: 'numeric', required: true, min: 5, max: 720, value: 60 }), plekVeld()), docentKeus(T, club.lid), tekstvak('Omschrijving (niet verplicht)', 'ln-o'), F.el,
+    h('div.rij', {}, h('button.k', {}, 'Voeg toe'), knop('Sluiten', dicht)))); zet();
 }
 async function reeksen() {
   const [R, T] = await Promise.all([sb.from('lesreeksen').select('*').eq('club_id', club.id).or('tot.is.null,tot.gte.' + iso()).order('weekdag').order('tijd').then(ok), teamlijst()]);
-  const pas = x => venster(h('h2', {}, x.naam), h('p.klein', {}, `Geldt voor alle komende ${meer('les')}, behalve waar je er een apart hebt aangepast. Andere dag of tijd? Stop deze en maak een nieuwe.`), h('form', { onsubmit: doe(async () => { await roep('wijzig_reeks', { reeks: x.id, naam: $('#ln-n').value, omschrijving: $('#ln-o').value, plekken: getal('#ld-pl'), docent: $('#ld-doc').value || null }); dicht(); toast('Bewaard.'); await teken() }) }, veld('Naam', { id: 'ln-n', required: true, maxLength: 80, value: x.naam }), plekVeld(x.plekken), docentKeus(T, x.docent_id), tekstvak('Omschrijving (niet verplicht)', 'ln-o', x.omschrijving), h('div.rij', {}, h('button.k', {}, 'Bewaar'), knop('Sluiten', dicht))));
+  const pas = async x => { const F = await fotoKeus(x.plaatje_id); venster(h('h2', {}, x.naam), h('p.klein', {}, `Geldt voor alle komende ${meer('les')}, behalve waar je er een apart hebt aangepast. Andere dag of tijd? Stop deze en maak een nieuwe.`), h('form', { onsubmit: doe(async () => { await roep('wijzig_reeks', { reeks: x.id, naam: $('#ln-n').value, omschrijving: $('#ln-o').value, plekken: getal('#ld-pl'), docent: $('#ld-doc').value || null, plaatje: F.waarde() }); dicht(); toast('Bewaard.'); await teken() }) }, veld('Naam', { id: 'ln-n', required: true, maxLength: 80, value: x.naam }), plekVeld(x.plekken), docentKeus(T, x.docent_id), tekstvak('Omschrijving (niet verplicht)', 'ln-o', x.omschrijving), F.el, h('div.rij', {}, h('button.k', {}, 'Bewaar'), knop('Sluiten', dicht)))) };
   const stop = x => venster(h('h2', {}, `${x.naam} stoppen?`), h('p', {}, `Na de laatste dag verdwijnen de ${meer('les')} uit het rooster. Wie daarna al geboekt had, krijgt bericht dat het niet doorgaat.`), h('form', { onsubmit: doe(async () => { await roep('stop_reeks', { reeks: x.id, laatste_dag: $('#sd').value }); dicht(); toast('Gestopt.'); await teken() }) }, veld('Laatste dag', { id: 'sd', type: 'date', required: true, min: iso(), max: x.tot || '', value: iso() }), h('div.rij', {}, h('button.k', {}, 'Stop'), knop('Sluiten', dicht))));
   return [h('h1', {}, `Vaste ${meer('les')}`), h('div.rij', {}, knop('Terug naar het rooster', () => { blad = 'rooster'; return teken() }), knop(`${Groot(woord('les'))} toevoegen`, nieuweLes, '')),
-    R.length ? h('ul.lijst', {}, R.map(x => h('li', {}, h('div', {}, h('b', {}, x.naam), `${Groot(WEEK[x.weekdag - 1])} om ${x.tijd.slice(0, 5)}, ${x.duur} minuten, ${x.plekken || club.plekken} plekken`, x.vanaf > iso() && [h('br'), 'Vanaf ' + datum(x.vanaf)], x.tot && [h('br'), 'Laatste dag ' + datum(x.tot)]), knop('Wijzig', () => pas(x)), knop('Stop', () => stop(x))))) : h('p', {}, `Er zijn nog geen vaste ${meer('les')}.`)];
+    R.length ? h('ul.lijst', {}, R.map(x => h('li', {}, x.plaatje_id && plaat(x.plaatje_id, '.mini'), h('div', {}, h('b', {}, x.naam), `${Groot(WEEK[x.weekdag - 1])} om ${x.tijd.slice(0, 5)}, ${x.duur} minuten, ${x.plekken || club.plekken} plekken`, x.vanaf > iso() && [h('br'), 'Vanaf ' + datum(x.vanaf)], x.tot && [h('br'), 'Laatste dag ' + datum(x.tot)]), knop('Wijzig', () => pas(x)), knop('Stop', () => stop(x))))) : h('p', {}, `Er zijn nog geen vaste ${meer('les')}.`)];
 }
 
 // ---------- Privé ----------
