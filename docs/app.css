@@ -35,7 +35,8 @@ textarea{font:inherit;color:inherit;line-height:1.45;resize:vertical;display:blo
 .beeld.eigen{align-content:center;justify-items:center;text-align:center;gap:26px;grid-template-rows:auto auto}.beeld.eigen .logo img{height:clamp(90px,16vw,200px);max-width:min(70vw,420px)}.beeld.eigen h1{padding:0 5vw}
 .les>time{font-weight:800;font-size:19px;width:62px;font-variant-numeric:tabular-nums}.les>div:first-of-type{flex:1 1 190px}.stand{min-width:130px}.les>.team{flex:none;display:flex;flex-wrap:wrap;gap:8px}.les s{display:block;font-weight:700}
 .week{display:flex;gap:14px;align-items:center;justify-content:space-between;width:100%}.week h2{text-align:center;font-size:19px}.week .k{flex:none}.dag{display:grid;gap:10px;width:100%}.berichten{margin:0;padding:0;list-style:none;display:grid;gap:10px}
-dialog form{width:100%}dialog .twee{width:100%;gap:14px}dialog .lijst>li>div:first-child{flex-basis:130px}
+dialog form{width:100%}dialog .twee{width:100%;gap:14px;align-items:end}dialog .lijst>li>div:first-child{flex-basis:130px}
+.drie{display:grid;grid-template-columns:1fr 1fr 1.6fr;gap:14px;width:100%;align-items:end}label.v small{display:block;font-weight:400;color:var(--grijs);font-size:15px}
 .keus.breed{max-width:none;flex-wrap:wrap;gap:4px 22px}.smal{width:100%;max-width:420px}
 .voorbeeld{display:flex;gap:16px;align-items:center;background:var(--hoofd);color:var(--ophoofd);border-radius:16px;padding:22px 24px;width:100%;max-width:560px;min-height:96px;font-size:22px;border-bottom:8px solid var(--steun);overflow-wrap:anywhere}.voorbeeld .logo img{height:56px}
 fieldset{border:0;padding:0;margin:0;display:grid;gap:12px;justify-items:start;width:100%}legend{padding:0;margin-bottom:10px;font-size:19px;font-weight:800}
